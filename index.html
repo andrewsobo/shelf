@@ -25,6 +25,8 @@
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-mark" viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></symbol>
   <symbol id="i-pen" viewBox="0 0 24 24"><path d="M14.5 4l5 5-8 8H7.5l-1-1v-4zM11 7.5l5 5M4 21h16"/></symbol>
+  <symbol id="i-books" viewBox="0 0 24 24"><path d="M4.5 4.5h3.5v15H4.5zM8 7h3.5v12.5H8zM13.6 7.2l3.3-.9 3.2 12.2-3.3.9z"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><path d="M12 12a4 4 0 100-8 4 4 0 000 8zM4.5 20c.6-3.6 3.6-5.5 7.500-5.500s6.900 1.900 7.500 5.500"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
 </svg>
 
@@ -43,6 +45,30 @@
   <button id="current" hidden></button>
   <ul id="grid"></ul>
 </main>
+
+<main id="profile" hidden>
+  <header class="lib-head"><h1>Profile</h1></header>
+  <div id="no-stats">
+    <p class="empty-title">No reading yet</p>
+    <p>Open a book and read a few pages. Your time, words and speed will show up here.</p>
+  </div>
+  <div id="stats" hidden>
+    <dl class="totals">
+      <div><dt>Time reading</dt><dd id="stat-time"></dd></div>
+      <div><dt>Words read</dt><dd id="stat-words"></dd></div>
+      <div><dt>Average speed</dt><dd id="stat-speed"></dd><dd id="stat-speed-note" class="status"></dd></div>
+    </dl>
+    <h2>Time by book</h2>
+    <svg id="pie" viewBox="0 0 200 200" role="img" aria-label="Pie chart of reading time by book. The list below has the same figures."></svg>
+    <p id="other-key" class="status" hidden><i class="swatch-dot sother"></i>All other books together</p>
+    <ul id="stat-books"></ul>
+  </div>
+</main>
+
+<nav id="tabs" aria-label="Main" hidden>
+  <button data-home="library"><svg class="icon" aria-hidden="true"><use href="#i-books"/></svg>Library</button>
+  <button data-home="profile"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg>Profile</button>
+</nav>
 
 <section id="reader" aria-label="Book" hidden>
   <div id="running-head" aria-hidden="true"></div>

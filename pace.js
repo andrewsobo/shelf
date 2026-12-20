@@ -9,11 +9,13 @@ const NEEDED = 5;       // samples before showing an estimate
 const SHORTEST = 150;    // characters; title pages and chapter ends say little about speed
 const FASTEST = 100;     // characters a second, about 1,200 words a minute; quicker is flicking through
 const SLOWEST = 2.5;     // slower than this means the phone was put down
+const LONGEST = 5 * 60000; // most time one page can add to the reading totals
 
 export class Pace {
   constructor() {
     try { this.samples = JSON.parse(localStorage.getItem('pace')) ?? []; } catch { this.samples = []; }
     this.spent = 0;
+    this.credited = 0;
     this.since = null;
     this.whole = false;
   }
@@ -21,6 +23,7 @@ export class Pace {
   // Call on reaching a page. `whole` is false if the page changed while it was being read.
   startPage(whole) {
     this.spent = 0;
+    this.credited = 0;
     this.whole = whole;
     if (this.since !== null) this.since = performance.now();
   }
@@ -35,9 +38,23 @@ export class Pace {
     }
   }
 
-  // Call on turning forward from a page. Returns 'fast' or 'slow' if its timing ruled it out.
+  // Time spent on this page so far.
+  get elapsed() {
+    return this.spent + (this.since === null ? 0 : performance.now() - this.since);
+  }
+
+  // Time on this page not yet added to the reading totals.
+  takeTime() {
+    const total = Math.min(this.elapsed, LONGEST);
+    const fresh = Math.max(0, total - this.credited);
+    this.credited += fresh;
+    return fresh;
+  }
+
+  // Call on turning forward from a page. Returns 'timed' if it counted towards reading speed,
+  // 'fast' or 'slow' if its timing ruled it out, or '' if it was too short or got interrupted.
   finishPage(book, chars) {
-    const ms = this.spent + (this.since === null ? 0 : performance.now() - this.since);
+    const ms = this.elapsed;
     const speed = chars / (ms / 1000);
     if (!this.whole || chars < SHORTEST) return '';
     if (speed > FASTEST) return 'fast';
@@ -46,7 +63,7 @@ export class Pace {
     const old = this.#of(book).slice(0, -RECENT);
     this.samples = this.samples.filter((s) => !old.includes(s));
     this.#save();
-    return '';
+    return 'timed';
   }
 
   // Call when a book is deleted.

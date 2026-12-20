@@ -1,6 +1,7 @@
 import { Epub, resolve } from './epub.js';
 import { Reader } from './reader.js';
 import { Pace, duration, pageTime } from './pace.js';
+import { Stats, drawPie } from './stats.js';
 import * as db from './db.js';
 
 const $ = (id) => document.getElementById(id);
@@ -215,6 +216,7 @@ function askToDelete(book) {
   $('confirm-text').textContent = `Delete “${book.title}” and your place in it from this device?`;
   $('confirm-yes').onclick = async () => {
     $('confirm').close();
+    stats.name(book.id, book);
     await db.removeBook(book.id);
     pace.forget(book.id);
     const { [book.id]: _, ...sizes } = settings.sizes;
@@ -283,6 +285,68 @@ $('file').addEventListener('change', async () => {
   else toast(added === 1 ? 'Book added' : `${added} books added`);
 });
 
+// ---- Profile ----
+
+async function showHome(tab) {
+  $('tabs').hidden = false;
+  $('library').hidden = tab !== 'library';
+  $('profile').hidden = tab !== 'profile';
+  for (const button of $('tabs').children) {
+    if (button.dataset.home === tab) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  scrollTo(0, 0);
+  await (tab === 'profile' ? showProfile() : showLibrary());
+}
+for (const button of $('tabs').children) {
+  button.addEventListener('click', () => showHome(button.dataset.home));
+}
+
+async function showProfile() {
+  const shelf = new Map((await db.listBooks()).map((b) => [b.id, b]));
+  const books = stats.ranked();
+  const totals = stats.totals();
+  $('no-stats').hidden = books.length > 0;
+  $('stats').hidden = !books.length;
+  if (!books.length) return;
+
+  $('stat-time').textContent = duration(totals.ms);
+  $('stat-words').textContent = totals.words.toLocaleString();
+  $('stat-speed').textContent = totals.wpm ?? '–';
+  $('stat-speed-note').textContent = totals.wpm ? 'words a minute' : 'words a minute, after a few more pages';
+
+  const percent = (ms) => (ms / totals.ms < 0.01 ? 'Under 1%' : `${Math.round((ms / totals.ms) * 100)}%`);
+  const rows = books.map((book) => {
+    const title = book.title ?? shelf.get(book.id)?.title ?? 'Untitled';
+    const details = [percent(book.ms), `${book.words.toLocaleString()} words`];
+    if (book.wpm) details.push(`${book.wpm} a minute`);
+    if (!shelf.has(book.id)) details.push('deleted');
+    const row = make('li');
+    row.dataset.slot = book.slot ?? 'other';
+    const text = make('div');
+    text.append(make('span', 'title', title), make('span', 'status', details.join(' · ')));
+    row.append(make('i', `swatch-dot s${book.slot ?? 'other'}`), text, make('b', '', duration(book.ms)));
+    return row;
+  });
+  $('stat-books').replaceChildren(...rows);
+
+  const all = books.reduce((sum, b) => sum + b.ms, 0);
+  const slices = books.filter((b) => Number.isInteger(b.slot)).sort((a, b) => a.slot - b.slot)
+    .map((b) => ({ slot: b.slot, share: b.ms / all }));
+  const rest = books.filter((b) => !Number.isInteger(b.slot)).reduce((sum, b) => sum + b.ms, 0);
+  if (rest) slices.push({ slot: null, share: rest / all });
+  $('other-key').hidden = !rest;
+
+  // Tapping a slice picks out its book in the list.
+  let picked = null;
+  drawPie($('pie'), slices, ({ slot }) => {
+    const name = String(slot ?? 'other');
+    picked = picked === name ? null : name;
+    for (const row of rows) row.classList.toggle('dim', picked !== null && row.dataset.slot !== picked);
+    for (const slice of $('pie').children) slice.classList.toggle('dim', picked !== null && !slice.classList.contains(`s${picked}`));
+  });
+}
+
 // ---- Reading ----
 
 let openId = null;
@@ -290,11 +354,13 @@ let saveTimer;
 let trail = []; // Places to go back to after following a link.
 let turnsSinceJump = 0;
 const pace = new Pace();
+const stats = new Stats(pace.samples);
 let uncounted = ''; // Why the last page didn't count towards reading speed: 'fast' or 'slow'
 
 const reader = new Reader($('stage'), {
   onSwipe: turn,
   onMove(place, relaid) {
+    recordTime();
     pace.startPage(!relaid && !reader.marking);
     clearTimeout(saveTimer);
     saveTimer = setTimeout(savePlace, 300);
@@ -336,7 +402,15 @@ function savePlace() {
 function turn(direction) {
   if (!reader.busy) {
     const reading = direction > 0 && reader.place?.percent < 1;
-    uncounted = reading ? pace.finishPage(openId, reader.charsOnPage) : '';
+    uncounted = '';
+    if (reading) {
+      const ms = pace.elapsed;
+      const words = reader.wordsOnPage;
+      uncounted = pace.finishPage(openId, reader.charsOnPage);
+      if (uncounted !== 'fast') {
+        stats.add(openId, uncounted === 'timed' ? { words, timedWords: words, timedMs: ms } : { words });
+      }
+    }
   }
   if (direction > 0 && reader.place?.percent >= 1) toast('You’ve reached the end.');
   reader.turn(direction);
@@ -410,9 +484,15 @@ $('pages-left').addEventListener('click', () => {
 });
 
 // Only time spent looking at the page counts towards reading speed.
+function recordTime() {
+  const ms = openId ? pace.takeTime() : 0;
+  if (ms) stats.add(openId, { ms });
+}
+
 function updateClock() {
   pace.setRunning(Boolean(openId) && !document.hidden && !document.querySelector('dialog[open]')
     && !$('reader').classList.contains('menu-open'));
+  recordTime(); // iOS may close the app while it's hidden, so don't wait for the next page.
 }
 
 function setMenu(open) {
@@ -437,10 +517,12 @@ async function openBook(id) {
     applySettings(); // Switches to this book's text size.
     $('bar-title').textContent = book.title;
     setMenu(false);
-    $('library').hidden = true;
+    $('library').hidden = $('profile').hidden = $('tabs').hidden = true;
     $('reader').hidden = false;
     localStorage.setItem('reading', id);
     await reader.open(book, place);
+    stats.add(id, {});
+    stats.name(id, book);
     updateClock();
     book.countText().then(() => { if (reader.book === book) showTime(); }, console.error);
   } catch (error) {
@@ -452,6 +534,7 @@ async function openBook(id) {
 
 async function closeBook() {
   await savePlace();
+  recordTime();
   openId = null;
   updateClock();
   localStorage.removeItem('reading');
@@ -459,8 +542,7 @@ async function closeBook() {
   setMarking(false);
   letSleep();
   $('reader').hidden = true;
-  $('library').hidden = false;
-  await showLibrary();
+  await showHome('library');
 }
 $('close-book').addEventListener('click', closeBook);
 
@@ -685,7 +767,7 @@ addEventListener('pagehide', savePlace);
 applySettings();
 const lastRead = localStorage.getItem('reading');
 if (lastRead && await db.getBook(lastRead)) await openBook(lastRead);
-else await showLibrary();
+else await showHome('library');
 
 // Offline support. Off during local testing unless the address ends in ?offline.
 if ('serviceWorker' in navigator && (location.hostname !== 'localhost' || location.search === '?offline')) {

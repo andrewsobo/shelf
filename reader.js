@@ -467,6 +467,11 @@ export class Reader {
     return this.#pageEnd - this.#offsetOfPage(this.page);
   }
 
+  get wordsOnPage() {
+    const text = this.textBetween(this.#offsetOfPage(this.page), this.#pageEnd);
+    return text.split(' ').filter((word) => /[\p{L}\p{N}]/u.test(word)).length;
+  }
+
   // Whether the book's contents list divides it into chapters.
   get hasChapters() {
     return this.book.toc.length > 1;
