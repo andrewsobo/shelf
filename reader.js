@@ -49,6 +49,8 @@ const BOOK_CSS = `
   .bk-body :is(h1, h2, h3, h4, h5, h6) {
     line-height: 1.25 !important; break-after: avoid; -webkit-hyphens: none; hyphens: none;
   }
+  :where(.bk-body h1) { font-size: min(2em, max(1em, 18vw)); }
+  :where(.bk-body h2) { font-size: min(1.5em, max(1em, 18vw)); }
   .bk-body p { orphans: 2; widows: 2; }
   .bk-body :is(img, svg) {
     max-width: 100% !important; max-height: calc(var(--ph) * 0.96) !important; break-inside: avoid; object-fit: contain;
@@ -74,6 +76,8 @@ const TURN_MS = 460;
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+// Pages only need a picture's dimensions, which are known once it has loaded.
+const loaded = (img) => img.complete || new Promise((done) => { img.onload = img.onerror = done; });
 
 export class Reader {
   // callbacks: onMove, onSwipe, onTap, onLink, onMark, onMarkTap, onError
@@ -150,7 +154,7 @@ export class Reader {
       const chapter = await book.chapter(index);
       if (job !== this.job) return;
       const images = [...chapter.body.querySelectorAll('img[src]')];
-      await Promise.race([Promise.allSettled(images.map((img) => img.decode())), wait(1500)]);
+      await Promise.race([Promise.allSettled(images.map(loaded)), wait(1500)]);
       if (job !== this.job) return;
 
       const turning = direction !== 0 && !calm.matches;

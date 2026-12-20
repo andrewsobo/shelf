@@ -40,7 +40,7 @@ const FONTS = [
   ['Book’s own', ''],
 ];
 const STEPS = {
-  size: [13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 29, 32, 36],
+  size: [13, 14, 15, 16, 17, 18, 19, 20, 22, 24, 26, 29, 32, 36, 40, 44, 48, 54, 60, 66, 72],
   margin: [10, 16, 24, 32, 42, 54],
   spacing: [1.2, 1.35, 1.5, 1.65, 1.8, 2],
 };
@@ -48,24 +48,29 @@ const PAPER = { light: '#fbfbf8', sepia: '#f4e9d4', dark: '#121315' };
 
 const settings = {
   theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
-  font: 'Georgia', size: 19, margin: 24, spacing: 1.5,
+  font: 'Georgia',
+  size: 19, // For books without their own size
+  sizes: {}, // Text size chosen in each book, by book id
+  margin: 24, spacing: 1.5,
   warm: false, warmth: 50,
   markColor: 'yellow',
   foot: 'time', // What the bottom corner shows: 'time' or 'pages' left
 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('settings'))); } catch { /* keep defaults */ }
 
+const valueOf = (name) => (name === 'size' && settings.sizes[openId]) || settings[name];
+
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
   applyWarmth();
   const font = FONTS.find(([name]) => name === settings.font) ?? FONTS[0];
-  reader.applySettings({ ...settings, font: font[1], recolor: settings.theme !== 'light' });
+  reader.applySettings({ ...settings, size: valueOf('size'), font: font[1], recolor: settings.theme !== 'light' });
 
   for (const button of $('themes').children) button.setAttribute('aria-pressed', button.dataset.theme === settings.theme);
   for (const button of $('fonts').children) button.setAttribute('aria-pressed', button.textContent === font[0]);
   for (const [name, steps] of Object.entries(STEPS)) {
-    const at = steps.indexOf(settings[name]);
-    $(`${name}-value`).textContent = name === 'margin' ? at + 1 : settings[name];
+    const at = steps.indexOf(valueOf(name));
+    $(`${name}-value`).textContent = name === 'margin' ? at + 1 : valueOf(name);
     document.querySelector(`[data-step="${name}"][data-by="-1"]`).disabled = at === 0;
     document.querySelector(`[data-step="${name}"][data-by="1"]`).disabled = at === steps.length - 1;
   }
@@ -126,8 +131,9 @@ $('themes').addEventListener('click', (e) => {
 for (const button of document.querySelectorAll('[data-step]')) {
   button.addEventListener('click', () => {
     const { step, by } = button.dataset;
-    const at = STEPS[step].indexOf(settings[step]) + Number(by);
-    if (STEPS[step][at] !== undefined) change({ [step]: STEPS[step][at] });
+    const value = STEPS[step][STEPS[step].indexOf(valueOf(step)) + Number(by)];
+    if (value === undefined) return;
+    change(step === 'size' ? { sizes: { ...settings.sizes, [openId]: value } } : { [step]: value });
   });
 }
 
@@ -211,6 +217,8 @@ function askToDelete(book) {
     $('confirm').close();
     await db.removeBook(book.id);
     pace.forget(book.id);
+    const { [book.id]: _, ...sizes } = settings.sizes;
+    remember({ sizes });
     showLibrary();
   };
   $('confirm').showModal();
@@ -426,6 +434,7 @@ async function openBook(id) {
     reader.setMarks(notes.highlights);
     setMarking(false);
     uncounted = '';
+    applySettings(); // Switches to this book's text size.
     $('bar-title').textContent = book.title;
     setMenu(false);
     $('library').hidden = true;

@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the phone so it opens with no connection.
 // Change VERSION whenever any app file changes, or installed copies won't update.
-const VERSION = 'shelf-7';
+const VERSION = 'shelf-8';
 const FILES = [
   './', 'app.css', 'app.js', 'db.js', 'epub.js', 'pace.js', 'reader.js', 'zip.js',
   'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',

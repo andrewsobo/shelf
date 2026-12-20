@@ -46,7 +46,7 @@ function parseChapter(text) {
 }
 
 // Converts fixed sizes to multiples of the reader's own text size.
-// Percentages, em, "smaller" and "larger" already follow it.
+// Percentages and em already follow it.
 const UNITS = { px: 16, pt: 12, pc: 1, in: 1 / 6, cm: 2.54 / 6, mm: 25.4 / 6, q: 101.6 / 6, rem: 1 }; // Normal text in each unit
 const NAMED = {
   'xx-small': 0.5625, 'x-small': 0.625, small: 0.8125, medium: 1,
@@ -57,7 +57,14 @@ const FONT_TAG = ['x-small', 'small', 'medium', 'large', 'x-large', 'xx-large', 
 function scalableSize(size) {
   const match = /^([\d.]+)(px|pt|pc|in|cm|mm|q|rem)$/i.exec(size);
   const ratio = match ? match[1] / UNITS[match[2].toLowerCase()] : NAMED[size.toLowerCase()];
-  return ratio === undefined ? null : `calc(var(--fs) * ${ratio.toFixed(3)})`;
+  // Text bigger than its surroundings, such as headings, stops growing once it would fill the screen.
+  if (ratio !== undefined) {
+    const scaled = `calc(var(--fs) * ${ratio.toFixed(3)})`;
+    return ratio > 1 ? `min(${scaled}, max(var(--fs), 18vw))` : scaled;
+  }
+  const relative = /^([\d.]+)(em|%)$/i.exec(size);
+  const times = relative ? relative[1] / (relative[2] === '%' ? 100 : 1) : 0;
+  return times > 1 ? `min(${times}em, max(1em, 18vw))` : null;
 }
 
 function scaleFont(style) {
