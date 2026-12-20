@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Books are untrusted: nothing inside one may run code or contact the internet. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src blob: data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fbfbf8">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Shelf">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="robots" content="noindex">
+  <title>Shelf</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+
+<svg hidden>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M14.5 4l5 5-8 8H7.5l-1-1v-4zM11 7.5l5 5M4 21h16"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
+
+<main id="library">
+  <header class="lib-head">
+    <h1>Shelf</h1>
+    <button id="edit" class="text-btn" hidden>Edit</button>
+    <button id="add" class="add-btn"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Add books</button>
+    <input id="file" type="file" accept=".epub,application/epub+zip" multiple hidden>
+  </header>
+  <div id="empty" hidden>
+    <p class="empty-title">No books yet</p>
+    <p>Add EPUB files from your phone or iCloud Drive. They’re stored on this device, so you can read them offline.</p>
+    <p id="install" hidden>To install the app, tap Safari’s Share button, then Add to Home Screen. Do this before adding books, because the installed app keeps its own shelf.</p>
+  </div>
+  <button id="current" hidden></button>
+  <ul id="grid"></ul>
+</main>
+
+<section id="reader" aria-label="Book" hidden>
+  <div id="running-head" aria-hidden="true"></div>
+  <div id="stage"></div>
+  <div id="running-foot"><button id="pages-left"></button><span id="percent"></span></div>
+
+  <div id="top-bar" class="bar" inert>
+    <button id="close-book" class="icon-btn" aria-label="Back to library"><svg class="icon"><use href="#i-back"/></svg></button>
+    <div id="bar-text"><span id="bar-title"></span><span id="book-time"></span></div>
+    <button id="bookmark" class="icon-btn" aria-label="Bookmark this page" aria-pressed="false"><svg class="icon"><use href="#i-mark"/></svg></button>
+    <button id="highlight" class="icon-btn" aria-label="Highlight text"><svg class="icon"><use href="#i-pen"/></svg></button>
+    <button id="open-toc" class="icon-btn" aria-label="Contents, bookmarks and highlights"><svg class="icon"><use href="#i-list"/></svg></button>
+    <button id="open-look" class="icon-btn aa" aria-label="Text and theme">Aa</button>
+  </div>
+  <div id="bottom-bar" class="bar" inert>
+    <div id="seek-label"></div>
+    <div id="time-left"></div>
+    <div id="page-time"></div>
+    <input id="seek" type="range" min="0" max="1000" step="1" aria-label="Position in book">
+  </div>
+  <button id="return" hidden></button>
+  <svg id="ribbon" viewBox="0 0 14 26" aria-hidden="true" hidden><path d="M0 0h14v26l-7-6-7 6z"/></svg>
+  <div id="mark-bar" hidden><span>Drag across text to highlight</span><button id="mark-done">Done</button></div>
+</section>
+
+<dialog id="toc" class="sheet tall" aria-label="Contents, bookmarks and highlights">
+  <header><div id="toc-tabs" role="group"><button data-tab="contents">Contents</button><button data-tab="bookmarks">Bookmarks</button><button data-tab="highlights">Highlights</button></div><button class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button></header>
+  <ol id="toc-list"></ol>
+</dialog>
+
+<dialog id="look" class="sheet" aria-labelledby="look-title">
+  <header><h2 id="look-title">Text and theme</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button></header>
+  <div id="themes" class="segments" role="group" aria-label="Theme">
+    <button data-theme="light">Light</button><button data-theme="sepia">Sepia</button><button data-theme="dark">Dark</button>
+  </div>
+  <div class="stepper"><label for="warm-on">Warm light</label><input id="warm-on" type="checkbox" role="switch"></div>
+  <div id="warm-level"><input id="warmth" type="range" min="10" max="100" step="5" aria-label="Warm light intensity"><output id="warmth-value"></output></div>
+  <div id="fonts" role="group" aria-label="Font"></div>
+  <div class="stepper"><span>Text size</span><button data-step="size" data-by="-1" aria-label="Smaller text">−</button><output id="size-value"></output><button data-step="size" data-by="1" aria-label="Larger text">+</button></div>
+  <div class="stepper"><span>Margins</span><button data-step="margin" data-by="-1" aria-label="Narrower margins">−</button><output id="margin-value"></output><button data-step="margin" data-by="1" aria-label="Wider margins">+</button></div>
+  <div class="stepper"><span>Line spacing</span><button data-step="spacing" data-by="-1" aria-label="Tighter lines">−</button><output id="spacing-value"></output><button data-step="spacing" data-by="1" aria-label="Looser lines">+</button></div>
+</dialog>
+
+<dialog id="mark-sheet" class="sheet" aria-labelledby="mark-title">
+  <header><h2 id="mark-title">Highlight</h2><button class="icon-btn" data-close aria-label="Close"><svg class="icon"><use href="#i-close"/></svg></button></header>
+  <p id="mark-text"></p>
+  <div class="mark-tools">
+    <button class="swatch" data-color="yellow" aria-label="Yellow"></button><button class="swatch" data-color="green" aria-label="Green"></button><button class="swatch" data-color="blue" aria-label="Blue"></button><button class="swatch" data-color="pink" aria-label="Pink"></button>
+    <button id="mark-delete" class="danger">Delete</button>
+  </div>
+</dialog>
+
+<dialog id="confirm" aria-labelledby="confirm-text">
+  <p id="confirm-text"></p>
+  <div><button data-close>Keep</button><button id="confirm-yes" class="danger">Delete</button></div>
+</dialog>
+
+<div id="toast" role="status"></div>
+<div id="warm" hidden></div>
+</body>
+</html>

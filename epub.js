@@ -1,0 +1,335 @@
+// Opens an EPUB: metadata, reading order, table of contents, and cleaned-up chapters.
+
+import { Zip } from './zip.js';
+
+const XLINK = 'http://www.w3.org/1999/xlink';
+const BASE = 'http://epub.invalid/';
+// Font scrambling is not copy protection; any other encryption is.
+const FONT_SCRAMBLING = ['http://www.idpf.org/2008/embedding', 'http://ns.adobe.com/pdf/enc#RC'];
+const REMOVED = 'script,noscript,iframe,frame,object,embed,link,meta,base,style,template,audio,video,form,title';
+
+const all = (node, name) => [...node.getElementsByTagNameNS('*', name)];
+const first = (node, name) => node.getElementsByTagNameNS('*', name)[0];
+const clean = (text) => (text ?? '').replace(/\s+/g, ' ').trim();
+
+function decode(text) {
+  try { return decodeURIComponent(text); } catch { return text; }
+}
+
+// Resolves a link inside the book to { path, hash }, or { external } for web links.
+export function resolve(from, href) {
+  let url;
+  try {
+    url = new URL(href.trim(), BASE + from.split('/').map(encodeURIComponent).join('/'));
+  } catch { return null; }
+  if (url.origin + '/' !== BASE) return { external: url.href };
+  return { path: decode(url.pathname.slice(1)), hash: decode(url.hash.slice(1)) };
+}
+
+function parseXml(text) {
+  return new DOMParser().parseFromString(text.replace(/^﻿/, ''), 'application/xml');
+}
+
+// Chapters should be valid XHTML. Many are not, so fall back to the forgiving HTML parser.
+function parseChapter(text) {
+  const source = text.replace(/^﻿/, '').trimStart();
+  const strict = new DOMParser().parseFromString(source, 'application/xhtml+xml');
+  if (!first(strict, 'parsererror')) return strict;
+  const voids = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
+  const expanded = source
+    .replace(/^<\?xml[^>]*\?>/, '')
+    .replace(/<([a-z][\w:-]*)((?:\s[^<>]*?)?)\/>/gi, (tag, name, attrs) =>
+      voids.test(name) ? tag : `<${name}${attrs}></${name}>`);
+  return new DOMParser().parseFromString(expanded, 'text/html');
+}
+
+// Converts fixed sizes to multiples of the reader's own text size.
+function scalableSize(size) {
+  const match = /^([\d.]+)(px|pt|rem)$/.exec(size);
+  if (!match) return null;
+  const ratio = match[1] / { px: 16, pt: 12, rem: 1 }[match[2]];
+  return `calc(var(--fs) * ${ratio.toFixed(3)})`;
+}
+
+function scaleFont(style) {
+  const size = scalableSize(style.fontSize);
+  if (size) style.setProperty('font-size', size, style.getPropertyPriority('font-size'));
+}
+
+export class Epub {
+  static async open(buffer) {
+    const book = new Epub();
+    book.zip = new Zip(buffer);
+    book.urls = new Map();
+    book.sheets = new Map();
+    book.chapters = new Map();
+    book.fontFaces = new Set();
+    await book.#checkProtection();
+    await book.#readPackage();
+    return book;
+  }
+
+  async #checkProtection() {
+    const text = await this.zip.text('META-INF/encryption.xml');
+    if (!text) return;
+    const locked = all(parseXml(text), 'EncryptedData').some((data) => {
+      const method = first(data, 'EncryptionMethod')?.getAttribute('Algorithm');
+      return !FONT_SCRAMBLING.includes(method);
+    });
+    if (locked) throw new Error('This book is copy-protected (DRM) and only opens in the store’s own app.');
+  }
+
+  async #readPackage() {
+    const container = await this.zip.text('META-INF/container.xml');
+    const opfPath = container && first(parseXml(container), 'rootfile')?.getAttribute('full-path');
+    const opfText = opfPath && await this.zip.text(opfPath);
+    if (!opfText) throw new Error('This file is not a valid EPUB.');
+    const opf = parseXml(opfText);
+
+    this.title = clean(first(opf, 'title')?.textContent) || 'Untitled';
+    this.author = all(opf, 'creator').map((c) => clean(c.textContent)).filter(Boolean).join(', ');
+    this.language = clean(first(opf, 'language')?.textContent) || 'en';
+
+    this.manifest = new Map();
+    for (const item of all(opf, 'item')) {
+      const target = resolve(opfPath, item.getAttribute('href') ?? '');
+      if (!target?.path) continue;
+      this.manifest.set(item.getAttribute('id'), {
+        path: target.path,
+        type: item.getAttribute('media-type') ?? '',
+        properties: (item.getAttribute('properties') ?? '').split(/\s+/),
+      });
+    }
+    this.types = new Map([...this.manifest.values()].map((i) => [i.path, i.type]));
+
+    this.spine = all(opf, 'itemref').map((ref) => {
+      const item = this.manifest.get(ref.getAttribute('idref'));
+      const entry = item && this.zip.find(item.path);
+      return entry && { path: item.path, linear: ref.getAttribute('linear') !== 'no', size: entry.size || 1 };
+    }).filter(Boolean);
+    if (!this.spine.length) throw new Error('This book has no readable chapters.');
+    if (!this.spine.some((s) => s.linear)) this.spine.forEach((s) => { s.linear = true; });
+
+    // How far through the book each chapter starts, by length of text.
+    const total = this.spine.reduce((sum, s) => sum + (s.linear ? s.size : 0), 0);
+    let before = 0;
+    for (const s of this.spine) {
+      s.start = before / total;
+      s.share = s.linear ? s.size / total : 0;
+      if (s.linear) before += s.size;
+    }
+
+    this.toc = await this.#readToc(opf);
+    this.coverPath = await this.#findCover(opf);
+  }
+
+  spineIndex(path) {
+    const wanted = path.toLowerCase();
+    return this.spine.findIndex((s) => s.path.toLowerCase() === wanted);
+  }
+
+  async #readToc(opf) {
+    const entries = [];
+    const add = (label, from, href, depth) => {
+      const target = href && resolve(from, href);
+      const spine = target?.path ? this.spineIndex(target.path) : -1;
+      if (clean(label) && spine >= 0) entries.push({ label: clean(label), spine, hash: target.hash, depth });
+    };
+
+    const nav = [...this.manifest.values()].find((i) => i.properties.includes('nav'));
+    const navText = nav && await this.zip.text(nav.path);
+    if (navText) {
+      const doc = parseChapter(navText);
+      const navs = all(doc, 'nav');
+      const root = navs.find((n) => /\btoc\b/.test(
+        n.getAttributeNS('http://www.idpf.org/2007/ops', 'type') ?? n.getAttribute('epub:type') ?? '')) ?? navs[0];
+      const walk = (list, depth) => {
+        for (const li of list.children) {
+          const link = [...li.children].find((c) => c.localName === 'a');
+          if (link) add(link.textContent, nav.path, link.getAttribute('href'), depth);
+          const nested = [...li.children].find((c) => c.localName === 'ol');
+          if (nested) walk(nested, depth + 1);
+        }
+      };
+      const list = root && first(root, 'ol');
+      if (list) walk(list, 0);
+    }
+
+    if (!entries.length) {
+      const id = first(opf, 'spine')?.getAttribute('toc');
+      const ncx = this.manifest.get(id)
+        ?? [...this.manifest.values()].find((i) => i.type === 'application/x-dtbncx+xml');
+      const ncxText = ncx && await this.zip.text(ncx.path);
+      if (ncxText) {
+        const walk = (parent, depth) => {
+          for (const point of parent.children) {
+            if (point.localName !== 'navPoint') continue;
+            const child = (name) => [...point.children].find((c) => c.localName === name);
+            add(child('navLabel')?.textContent, ncx.path, child('content')?.getAttribute('src'), depth);
+            walk(point, depth + 1);
+          }
+        };
+        const map = first(parseXml(ncxText), 'navMap');
+        if (map) walk(map, 0);
+      }
+    }
+    return entries;
+  }
+
+  async #findCover(opf) {
+    const items = [...this.manifest.values()];
+    const isImage = (i) => i?.type.startsWith('image/');
+    const marked = items.find((i) => i.properties.includes('cover-image'));
+    if (isImage(marked)) return marked.path;
+
+    const meta = all(opf, 'meta').find((m) => m.getAttribute('name') === 'cover')?.getAttribute('content');
+    if (isImage(this.manifest.get(meta))) return this.manifest.get(meta).path;
+
+    const named = items.find((i) => isImage(i) && /cover/i.test(i.path.split('/').pop()));
+    if (named) return named.path;
+
+    // Last resort: a picture on the first page.
+    const text = await this.zip.text(this.spine[0].path);
+    const doc = parseChapter(text ?? '');
+    const picture = first(doc, 'img')?.getAttribute('src')
+      ?? first(doc, 'image')?.getAttributeNS(XLINK, 'href');
+    return picture ? resolve(this.spine[0].path, picture)?.path ?? null : null;
+  }
+
+  async blob(path) {
+    const bytes = await this.zip.bytes(path);
+    return bytes && new Blob([bytes], { type: this.types.get(path) ?? '' });
+  }
+
+  async #url(from, href) {
+    if (/^data:/i.test(href)) return href;
+    const target = resolve(from, href);
+    if (!target?.path) return null;
+    if (!this.urls.has(target.path)) {
+      this.urls.set(target.path, this.blob(target.path).then((b) => b && URL.createObjectURL(b)));
+    }
+    return this.urls.get(target.path);
+  }
+
+  async #css(text, path, depth = 0) {
+    text = text.replace(/\/\*[\s\S]*?\*\//g, '');
+    const imports = [];
+    text = text.replace(/@import\s+(?:url\()?\s*["']?([^"')\s;]+)["']?\s*\)?[^;]*;/gi, (_, href) => {
+      imports.push(href);
+      return '';
+    });
+    let before = '';
+    for (const href of depth < 4 ? imports : []) {
+      const target = resolve(path, href);
+      const imported = target?.path && await this.zip.text(target.path);
+      if (imported) before += await this.#css(imported, target.path, depth + 1) + '\n';
+    }
+    const links = new Map();
+    for (const [, , href] of text.matchAll(/url\(\s*(["']?)([^"')]+)\1\s*\)/gi)) {
+      if (!links.has(href)) links.set(href, await this.#url(path, href));
+    }
+    return before + text.replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/gi,
+      (_, quote, href) => `url("${links.get(href) ?? 'data:,'}")`);
+  }
+
+  #sheet(css, media) {
+    const sheet = new CSSStyleSheet(media ? { media } : {});
+    sheet.replaceSync(css);
+    const walk = (rules) => {
+      for (const rule of rules) {
+        if (rule.selectorText !== undefined && rule.style) {
+          // The chapter lives in plain elements, so point "html" and "body" rules at those.
+          const selector = rule.selectorText.replace(
+            /(^|[\s,>+~(])(html|body)(?=$|[\s,.:#>+~[)])/gi, (_, lead, name) => `${lead}.bk-${name.toLowerCase()}`);
+          if (selector !== rule.selectorText) rule.selectorText = selector;
+          scaleFont(rule.style);
+        } else if (/^@font-face/i.test(rule.cssText)) {
+          this.fontFaces.add(rule.cssText);
+        }
+        if (rule.cssRules) walk(rule.cssRules);
+      }
+    };
+    walk(sheet.cssRules);
+    return sheet;
+  }
+
+  // Returns { body, htmlClass, sheets } ready to place on screen. Recent chapters are kept.
+  chapter(index) {
+    let chapter = this.chapters.get(index);
+    this.chapters.delete(index);
+    chapter ??= this.#loadChapter(index);
+    this.chapters.set(index, chapter);
+    if (this.chapters.size > 4) this.chapters.delete(this.chapters.keys().next().value);
+    chapter.catch(() => this.chapters.delete(index));
+    return chapter;
+  }
+
+  async #loadChapter(index) {
+    const { path } = this.spine[index];
+    const doc = parseChapter(await this.zip.text(path) ?? '');
+    const sheets = [];
+
+    for (const node of doc.querySelectorAll('link, style')) {
+      const media = node.getAttribute('media') ?? '';
+      if (node.localName === 'style') {
+        sheets.push(this.#sheet(await this.#css(node.textContent, path), media));
+      } else if (/(^|\s)stylesheet(\s|$)/i.test(node.getAttribute('rel') ?? '')
+          && !/alternate/i.test(node.getAttribute('rel'))) {
+        const target = resolve(path, node.getAttribute('href') ?? '');
+        if (!target?.path) continue;
+        if (!this.sheets.has(target.path)) {
+          const css = await this.zip.text(target.path);
+          this.sheets.set(target.path, css === null ? null : this.#sheet(await this.#css(css, target.path), media));
+        }
+        if (this.sheets.get(target.path)) sheets.push(this.sheets.get(target.path));
+      }
+    }
+
+    const source = first(doc, 'body') ?? doc.documentElement;
+    const body = document.createElement('div');
+    body.className = `bk-body ${source.getAttribute('class') ?? ''}`;
+    if (source.id) body.id = source.id;
+    const children = source.localName === 'body' ? [...source.childNodes] : [source];
+    body.append(...children.map((n) => document.adoptNode(n)));
+    body.querySelectorAll(REMOVED).forEach((n) => n.remove());
+
+    const pending = [];
+    for (const el of body.querySelectorAll('*')) {
+      for (const { name } of [...el.attributes]) {
+        if (/^on/i.test(name) || name === 'srcset') el.removeAttribute(name);
+      }
+      if (el.style?.fontSize) scaleFont(el.style);
+      if (el.localName === 'img') {
+        const src = el.getAttribute('src');
+        el.removeAttribute('src');
+        if (src) pending.push(this.#url(path, src).then((url) => url && el.setAttribute('src', url)));
+      } else if (el.localName === 'image') {
+        const href = el.getAttributeNS(XLINK, 'href') ?? el.getAttribute('xlink:href') ?? el.getAttribute('href');
+        el.removeAttributeNS(XLINK, 'href');
+        el.removeAttribute('xlink:href');
+        el.removeAttribute('href');
+        if (href) pending.push(this.#url(path, href).then((url) => url && el.setAttribute('href', url)));
+      }
+    }
+    await Promise.all(pending);
+    return { body, htmlClass: doc.documentElement.getAttribute('class') ?? '', sheets };
+  }
+
+  // Measures how much text each chapter holds, for estimating reading time.
+  async countText() {
+    for (const item of this.spine) {
+      const text = await this.zip.text(item.path) ?? '';
+      item.chars = text
+        .replace(/<(head|script|style)\b[\s\S]*?<\/\1>/gi, '')
+        .replace(/<[^>]*>/g, '')
+        .replace(/&#?\w+;/g, '-')
+        .replace(/\s+/g, ' ').length;
+    }
+  }
+
+  close() {    for (const promise of this.urls.values()) {
+      promise.then((url) => url && URL.revokeObjectURL(url), () => {});
+    }
+    this.chapters.clear();
+  }
+}
