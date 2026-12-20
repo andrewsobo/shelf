@@ -34,7 +34,9 @@ function parseXml(text) {
 function parseChapter(text) {
   const source = text.replace(/^﻿/, '').trimStart();
   const strict = new DOMParser().parseFromString(source, 'application/xhtml+xml');
-  if (!first(strict, 'parsererror')) return strict;
+  // Without its namespace line, even tidy XHTML comes out as plain data with no styles.
+  const known = /^http:\/\/www\.w3\.org\/(1999\/xhtml|2000\/svg)$/.test(strict.documentElement.namespaceURI ?? '');
+  if (known && !first(strict, 'parsererror')) return strict;
   const voids = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
   const expanded = source
     .replace(/^<\?xml[^>]*\?>/, '')
@@ -44,11 +46,18 @@ function parseChapter(text) {
 }
 
 // Converts fixed sizes to multiples of the reader's own text size.
+// Percentages, em, "smaller" and "larger" already follow it.
+const UNITS = { px: 16, pt: 12, pc: 1, in: 1 / 6, cm: 2.54 / 6, mm: 25.4 / 6, q: 101.6 / 6, rem: 1 }; // Normal text in each unit
+const NAMED = {
+  'xx-small': 0.5625, 'x-small': 0.625, small: 0.8125, medium: 1,
+  large: 1.125, 'x-large': 1.5, 'xx-large': 2, 'xxx-large': 3,
+};
+const FONT_TAG = ['x-small', 'small', 'medium', 'large', 'x-large', 'xx-large', 'xxx-large']; // <font size="1"> to "7"
+
 function scalableSize(size) {
-  const match = /^([\d.]+)(px|pt|rem)$/.exec(size);
-  if (!match) return null;
-  const ratio = match[1] / { px: 16, pt: 12, rem: 1 }[match[2]];
-  return `calc(var(--fs) * ${ratio.toFixed(3)})`;
+  const match = /^([\d.]+)(px|pt|pc|in|cm|mm|q|rem)$/i.exec(size);
+  const ratio = match ? match[1] / UNITS[match[2].toLowerCase()] : NAMED[size.toLowerCase()];
+  return ratio === undefined ? null : `calc(var(--fs) * ${ratio.toFixed(3)})`;
 }
 
 function scaleFont(style) {
@@ -297,6 +306,12 @@ export class Epub {
     for (const el of body.querySelectorAll('*')) {
       for (const { name } of [...el.attributes]) {
         if (/^on/i.test(name) || name === 'srcset') el.removeAttribute(name);
+      }
+      if (el.localName === 'font' && el.hasAttribute('size')) {
+        const size = el.getAttribute('size').trim();
+        const step = Math.min(7, Math.max(1, (/^[+-]/.test(size) ? 3 : 0) + (parseInt(size, 10) || 0)));
+        el.removeAttribute('size');
+        el.style.fontSize ||= FONT_TAG[step - 1];
       }
       if (el.style?.fontSize) scaleFont(el.style);
       if (el.localName === 'img') {
