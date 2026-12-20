@@ -117,6 +117,7 @@ export class Reader {
   async open(book, place) {
     this.book = book;
     this.fontCount = -1;
+    this.failure = null;
     const spine = Math.min(place?.spine ?? this.#step(-1, 1), book.spine.length - 1);
     await this.show(spine, place ? { place } : {});
   }
@@ -195,6 +196,7 @@ export class Reader {
     } catch (error) {
       if (job === this.job) {
         this.#endFlip();
+        this.failure = error;
         this.on.onError(error);
       }
     } finally {
@@ -290,7 +292,7 @@ export class Reader {
     this.page = Math.min(this.pages - 1, Math.max(0, page));
     this.main.scrollLeft = this.page * this.width;
     this.place = this.#currentPlace();
-    this.on.onMove(this.place, relaid);
+    try { this.on.onMove(this.place, relaid); } catch (error) { console.error(error); }
   }
 
   // ---- Turning the page ----
@@ -699,7 +701,8 @@ export class Reader {
     stage.addEventListener('click', (e) => {
       e.preventDefault();
       if (dragged) { dragged = false; return; }
-      if (!this.book || !this.body) return;
+      if (!this.book) return;
+      if (!this.place) { this.on.onTap(0.5); return; }
       const link = e.composedPath().find((n) => n.localName === 'a' && n.hasAttribute('href'));
       const mark = !link && !this.flip && this.#markAtPoint(e.clientX, e.clientY);
       if (link && !this.marking) this.on.onLink(link.getAttribute('href'), this.book.spine[this.index].path);

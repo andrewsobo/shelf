@@ -519,16 +519,17 @@ async function openBook(id) {
     setMenu(false);
     $('library').hidden = $('profile').hidden = $('tabs').hidden = true;
     $('reader').hidden = false;
-    localStorage.setItem('reading', id);
     await reader.open(book, place);
+    if (!reader.place) throw new Error(`“${book.title}” couldn’t be opened. (${String(reader.failure).slice(0, 120)})`);
+    localStorage.setItem('reading', id); // Only now, so a book that won't open isn't reopened next time.
     stats.add(id, {});
     stats.name(id, book);
     updateClock();
     book.countText().then(() => { if (reader.book === book) showTime(); }, console.error);
   } catch (error) {
     console.error(error);
+    await closeBook();
     toast(error.message);
-    closeBook();
   }
 }
 
@@ -764,12 +765,16 @@ addEventListener('pagehide', savePlace);
 
 // ---- Start ----
 
+// Offline support and updates, set up first so that a bad book can't block a fix.
+// Off during local testing unless the address ends in ?offline.
+if ('serviceWorker' in navigator && (location.hostname !== 'localhost' || location.search === '?offline')) {
+  navigator.serviceWorker.register('sw.js').catch(console.warn);
+}
+
 applySettings();
 const lastRead = localStorage.getItem('reading');
+localStorage.removeItem('reading'); // Set again once the book has opened.
 if (lastRead && await db.getBook(lastRead)) await openBook(lastRead);
 else await showHome('library');
 
-// Offline support. Off during local testing unless the address ends in ?offline.
-if ('serviceWorker' in navigator && (location.hostname !== 'localhost' || location.search === '?offline')) {
-  navigator.serviceWorker.register('sw.js');
-}
+

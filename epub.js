@@ -35,7 +35,7 @@ function parseChapter(text) {
   const source = text.replace(/^﻿/, '').trimStart();
   const strict = new DOMParser().parseFromString(source, 'application/xhtml+xml');
   // Without its namespace line, even tidy XHTML comes out as plain data with no styles.
-  const known = /^http:\/\/www\.w3\.org\/(1999\/xhtml|2000\/svg)$/.test(strict.documentElement.namespaceURI ?? '');
+  const known = /^http:\/\/www\.w3\.org\/(1999\/xhtml|2000\/svg)$/.test(strict.documentElement?.namespaceURI ?? ''); // Safari may give no element at all
   if (known && !first(strict, 'parsererror')) return strict;
   const voids = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/i;
   const expanded = source
@@ -222,7 +222,9 @@ export class Epub {
     const target = resolve(from, href);
     if (!target?.path) return null;
     if (!this.urls.has(target.path)) {
-      this.urls.set(target.path, this.blob(target.path).then((b) => b && URL.createObjectURL(b)));
+      this.urls.set(target.path, this.blob(target.path)
+        .then((b) => b && URL.createObjectURL(b))
+        .catch((error) => { console.warn(target.path, error); return null; }));
     }
     return this.urls.get(target.path);
   }
@@ -273,48 +275,80 @@ export class Epub {
   chapter(index) {
     let chapter = this.chapters.get(index);
     this.chapters.delete(index);
-    chapter ??= this.#loadChapter(index);
+    chapter ??= this.#loadChapter(index)
+      .catch((error) => { console.warn(error); return this.#loadChapter(index, true); })
+      .catch((error) => this.#unreadable(error));
     this.chapters.set(index, chapter);
     if (this.chapters.size > 4) this.chapters.delete(this.chapters.keys().next().value);
-    chapter.catch(() => this.chapters.delete(index));
     return chapter;
   }
 
-  async #loadChapter(index) {
-    const { path } = this.spine[index];
-    const doc = parseChapter(await this.zip.text(path) ?? '');
-    const sheets = [];
+  // Stands in for a chapter that can't be read, so the rest of the book still can.
+  #unreadable(error) {
+    console.error(error);
+    const body = document.createElement('div');
+    body.className = 'bk-body';
+    const note = document.createElement('p');
+    note.textContent = 'This part of the book is damaged and can’t be shown. You can carry on to the next page.';
+    const reason = document.createElement('p');
+    reason.textContent = `(${String(error).slice(0, 200)})`;
+    body.append(note, reason);
+    return { body, htmlClass: '', sheets: [] };
+  }
 
-    for (const node of doc.querySelectorAll('link, style')) {
-      const media = node.getAttribute('media') ?? '';
-      if (node.localName === 'style') {
-        sheets.push(this.#sheet(await this.#css(node.textContent, path), media));
-      } else if (/(^|\s)stylesheet(\s|$)/i.test(node.getAttribute('rel') ?? '')
-          && !/alternate/i.test(node.getAttribute('rel'))) {
-        const target = resolve(path, node.getAttribute('href') ?? '');
-        if (!target?.path) continue;
-        if (!this.sheets.has(target.path)) {
-          const css = await this.zip.text(target.path);
-          this.sheets.set(target.path, css === null ? null : this.#sheet(await this.#css(css, target.path), media));
-        }
-        if (this.sheets.get(target.path)) sheets.push(this.sheets.get(target.path));
-      }
-    }
+  // `plain` is the second attempt: no styles, and the most forgiving parser.
+  async #loadChapter(index, plain = false) {
+    const { path } = this.spine[index];
+    const text = await this.zip.text(path) ?? '';
+    const doc = plain ? new DOMParser().parseFromString(text, 'text/html') : parseChapter(text);
+    const sheets = plain ? [] : await this.#chapterSheets(doc, path);
 
     const source = first(doc, 'body') ?? doc.documentElement;
     const body = document.createElement('div');
     body.className = `bk-body ${source.getAttribute('class') ?? ''}`;
     if (source.id) body.id = source.id;
     const children = source.localName === 'body' ? [...source.childNodes] : [source];
-    body.append(...children.map((n) => document.adoptNode(n)));
+    for (const node of children) body.append(document.adoptNode(node)); // One by one: there can be thousands
     body.querySelectorAll(REMOVED).forEach((n) => n.remove());
+    await this.#cleanUp(body, path);
+    return { body, htmlClass: doc.documentElement.getAttribute('class') ?? '', sheets };
+  }
 
+  async #chapterSheets(doc, path) {
+    const sheets = [];
+    for (const node of doc.querySelectorAll('link, style')) {
+      try {
+        await this.#addSheet(sheets, node, path);
+      } catch (error) { console.warn('Skipped a stylesheet', error); }
+    }
+    return sheets;
+  }
+
+  async #addSheet(sheets, node, path) {
+    const media = node.getAttribute('media') ?? '';
+    if (node.localName === 'style') {
+      sheets.push(this.#sheet(await this.#css(node.textContent, path), media));
+      return;
+    }
+    const rel = node.getAttribute('rel') ?? '';
+    if (!/(^|\s)stylesheet(\s|$)/i.test(rel) || /alternate/i.test(rel)) return;
+    const target = resolve(path, node.getAttribute('href') ?? '');
+    if (!target?.path) return;
+    if (!this.sheets.has(target.path)) {
+      const css = await this.zip.text(target.path);
+      this.sheets.set(target.path, css === null ? null : this.#sheet(await this.#css(css, target.path), media));
+    }
+    if (this.sheets.get(target.path)) sheets.push(this.sheets.get(target.path));
+  }
+
+  // Removes anything active, scales fixed text sizes, and points pictures at the book's own files.
+  async #cleanUp(body, path) {
     const pending = [];
     for (const el of body.querySelectorAll('*')) {
       for (const { name } of [...el.attributes]) {
         if (/^on/i.test(name) || name === 'srcset') el.removeAttribute(name);
       }
-      if (el.localName === 'font' && el.hasAttribute('size')) {
+      if (el.localName === 'font' && el.hasAttribute('size') && el.style) {
         const size = el.getAttribute('size').trim();
         const step = Math.min(7, Math.max(1, (/^[+-]/.test(size) ? 3 : 0) + (parseInt(size, 10) || 0)));
         el.removeAttribute('size');
@@ -334,13 +368,12 @@ export class Epub {
       }
     }
     await Promise.all(pending);
-    return { body, htmlClass: doc.documentElement.getAttribute('class') ?? '', sheets };
   }
 
   // Measures how much text each chapter holds, for estimating reading time.
   async countText() {
     for (const item of this.spine) {
-      const text = await this.zip.text(item.path) ?? '';
+      const text = await this.zip.text(item.path).catch(() => '') ?? '';
       item.chars = text
         .replace(/<(head|script|style)\b[\s\S]*?<\/\1>/gi, '')
         .replace(/<[^>]*>/g, '')
@@ -349,7 +382,8 @@ export class Epub {
     }
   }
 
-  close() {    for (const promise of this.urls.values()) {
+  close() {
+    for (const promise of this.urls.values()) {
       promise.then((url) => url && URL.revokeObjectURL(url), () => {});
     }
     this.chapters.clear();
